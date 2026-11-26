@@ -1,0 +1,15 @@
+# 运行期产物，不入库
+*.log
+*.state
+carlife-7999.log
+carlife-tcpdump.pid
+
+# 本机连接与凭据
+.ssh-gitea/
+*.pem
+*.key
+api-token.bin
+
+# 编辑器/系统
+Thumbs.db
+.DS_Store

@@ -1,0 +1,62 @@
+{
+  "project": "icas3-carlife-autoconnect",
+  "vehicle": {
+    "model": "上汽大众 ID.6 X",
+    "year": 2022,
+    "market": "CN"
+  },
+  "headunit": {
+    "platform": "Samsung Exynos Auto V9 / ICAS3",
+    "firmware_package": "iCASE3_CN_3G8919360FN_S2995",
+    "software_version": "2995",
+    "ivi_os": "Samsung Embedded Linux 2.6.1 (thud)",
+    "kernel": "4.14.137-00226-gc97cbed aarch64",
+    "hmi": "ICAS3_CHN / HCN1.1.134",
+    "native_build_marker": "EVENT-icas3cn_mp/EVENT_2995.00_251115"
+  },
+  "binaries": [
+    {
+      "path": "/lge/app_rw/smartlink/dcmanager/sdcm",
+      "size": 5439280,
+      "sha256": "38e595a57f9bbecd9e04123df56cbccfe3edaebe2c673eedb7601d896166db38",
+      "role": "DCM 设备连接管理器；无线 CarLife 自动路径的两处闸门在此"
+    },
+    {
+      "path": "/lge/app_rw/smartlink/carlife/carlife",
+      "size": 559352,
+      "sha256": "0eef8c020f1d9b28dc55f482d3981e509acc54dc0abcda5abed0f0c403cfde3f",
+      "role": "CarLife 协议引擎（含 UDP 发现与 DHCP 租约读取）"
+    },
+    {
+      "path": "/lge/app_rw/smartlink/spi_service/spi-service",
+      "size": 1734864,
+      "sha256": "2bc31c4128f8d399a8929be841356c6bf6b4b95d48f5089e04991f1301066639",
+      "role": "VIWI phoneconnectionmanager / smartphoneintegration 提供者，监听 ::49531 与 ::49533"
+    },
+    {
+      "path": "/lge/app_rw/wlan/infi/wlanmgr",
+      "size": 1131392,
+      "sha256": "d0f62952c825b3627d7e38473a99526a6f65e43fa8a597ed59f8b1e4211f9f44",
+      "role": "Wi-Fi 管理器（Infineon 版）；热点 SSID <车机热点> / 5G"
+    }
+  ],
+  "service_matrix": {
+    "serviceRegistry": "VIWI http://[::1]:80",
+    "phoneconnectionmanager": "VIWI ::49531 (Security: None)",
+    "smartphoneintegration": "VIWI ::49533 (Security: None)",
+    "wifi": "VIWI ::49532 (Security: None)",
+    "dhcpd": "udp/67，配置 /data/lge/wlan/dhcpd.conf，网段 10.173.189.0/24，租约 /var/lib/dhcp/dhcpd.leases"
+  },
+  "autostart": {
+    "reason": "/ 为 ext4 ro（/dev/dm-0），/etc 只读，无法放置 systemd 单元文件",
+    "mechanism": "wlan_startup.sh（/lge/app_rw，可写）→ autoconnect-boot.sh → su root → systemd-run 瞬时单元 carlife-autoconnect.service",
+    "modified_firmware_file": "/lge/app_rw/wlan/wlan_startup.sh（新增一行，含备份）"
+  },
+  "verification": {
+    "root_post_authorized": true,
+    "end_to_end_confirmed_by_user": true,
+    "autostart_after_real_reboot": true,
+    "measured_latency_seconds": 6,
+    "last_verified": "2026-11-25T14:27:37Z"
+  }
+}
