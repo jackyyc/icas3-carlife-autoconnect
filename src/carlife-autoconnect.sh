@@ -63,6 +63,7 @@ VERBOSE=0
 DEVICE_URI_OVERRIDE=""
 SAVED_URI=""
 FAILN=0          # 连续失败次数，用于递增冷却，避免长期空转
+CAPTURE_OWNER=0  # 抓包进程是否由本实例启动；只有自己起的才有权停止
 
 log() {
     ts=$(date '+%Y-%m-%d %H:%M:%S')
@@ -159,9 +160,12 @@ capture_alive() {
 }
 
 ensure_capture() {
-    sz=$(stat -c %s "$PCAP_LOG" 2>/dev/null || echo 0)
-    if [ "$sz" -gt 204800 ]; then          # 200KB 上限，防 tmpfs 撑爆
-        stop_capture
+    # 日志轮转只在“抓包是本实例起的”时做，否则会把常驻实例正在写的日志清空
+    if [ "$CAPTURE_OWNER" = "1" ]; then
+        sz=$(stat -c %s "$PCAP_LOG" 2>/dev/null || echo 0)
+        if [ "$sz" -gt 204800 ]; then      # 200KB 上限，防 tmpfs 撑爆
+            stop_capture
+        fi
     fi
     capture_alive && return 0
     : >"$PCAP_LOG" 2>/dev/null
@@ -170,6 +174,7 @@ ensure_capture() {
     # 外层再包一层子 shell：tcpdump 被 reparent 到 init，本脚本不会留下僵尸。
     ( tcpdump -i "$PCAP_IF" -n -l -p "udp port 7999" >>"$PCAP_LOG" 2>/dev/null &
       echo $! >"$PCAP_PID" ) 2>/dev/null
+    CAPTURE_OWNER=1
     sleep 0.3
     return 0
 }
@@ -183,11 +188,23 @@ phone_offering() {
 }
 
 stop_capture() {
+    # 只有“本实例启动的”抓包才有权停止。
+    # 否则一次 --dry-run（它压根不启动抓包）或任何短命调用，都会按共享 PID 文件
+    # 把常驻实例的 tcpdump 一起杀掉，让常驻实例再也收不到广播。
+    [ "$CAPTURE_OWNER" = "1" ] || return 0
     if [ -s "$PCAP_PID" ]; then
         cp=$(cat "$PCAP_PID" 2>/dev/null)
-        [ -n "$cp" ] && kill -9 "$cp" 2>/dev/null
+        if [ -n "$cp" ]; then
+            # 校验 cmdline，防止 PID 被复用时误杀无关进程
+            cmd=$(tr '\0' ' ' <"/proc/$cp/cmdline" 2>/dev/null)
+            case "$cmd" in
+                *tcpdump*7999*) kill -9 "$cp" 2>/dev/null ;;
+                *) : ;;
+            esac
+        fi
         rm -f "$PCAP_PID" 2>/dev/null
     fi
+    CAPTURE_OWNER=0
     return 0
 }
 trap 'stop_capture' EXIT INT TERM

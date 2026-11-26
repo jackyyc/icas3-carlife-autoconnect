@@ -7,13 +7,17 @@
 #   所以这个脚本现在只用于换机器/换固件时的复验。
 #
 # 【已知无效的做法】一次性 GET 读不到列表：GET /devices、/services、/connections
-#   永远返回空壳。设备表必须用 rsi-subscribe 订阅快照（本脚本第 1 步已改为订阅）。
+#   永远返回空壳（只有资源自身的 id/name/uri）。设备表必须用 rsi-subscribe 订阅快照。
+#   本脚本第 1 步就是订阅快照，不是 GET。
 #
 # 这是方案 A 的唯一硬门槛。脚本按"信息量从大到小、副作用从小到大"的顺序取证：
 #   0) 环境诊断（只读）
-#   1) GET devices            —— 证明寻址与读权限
-#   2) GET $accessrights      —— 直接问服务端"我这个 uid 能做什么"
-#   3) POST connections       —— 真正的答案（需 --connect，且会真的发起连接）
+#   1) 订阅快照 devices        —— 证明寻址、读权限与能拿到设备
+#   2) GET $accessrights       —— 该服务上通常未暴露（404）；未暴露不等于有写权限
+#   3) POST connections        —— 真正的答案（需 --connect，且会真的发起连接）
+#
+# 判读结果为 OK / PERM / ADDR / BIZ / NOTFOUND / UNKNOWN；
+# **任何未识别的响应一律 UNKNOWN，不会被当成成功**。
 #
 # 用法：
 #   ./carlife-permission-probe.sh                  # 只跑 0-2，无副作用
@@ -26,6 +30,8 @@
 set -u
 
 RSI_SEND=${RSI_SEND:-/lge/app_ro/bin/rsi-send}
+RSI_SUB=${RSI_SUB:-/lge/app_ro/bin/rsi-subscribe}
+SNAP_SECS=${SNAP_SECS:-1.5}          # 订阅快照采集时长
 SVC=phoneconnectionmanager
 PROBE_SERVICE=baiduCarlifeWireless   # 用来挑设备
 POST_SERVICE=baiduCarlife            # connections.serviceType 的唯一合法值
@@ -44,7 +50,7 @@ while [ $# -gt 0 ]; do
         --as) shift; AS_USER=${1:-} ;;
         --name) shift; AS_NAME=${1:-} ;;
         --device-uri) shift; DEVICE_URI=${1:-} ;;
-        -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "未知参数：$1"; exit 2 ;;
     esac
     shift
@@ -67,14 +73,48 @@ rsi() {
     fi
 }
 
-# 判读一次响应，返回 0=OK 1=权限 2=寻址 3=其它
+# 判读一次响应：OK / PERM / ADDR / BIZ / UNKNOWN
+# 关键：只有出现明确成功标记才算 OK；未识别的输出一律 UNKNOWN，不当成功。
 classify() {
     f=$1
+    [ -s "$f" ] || { echo "UNKNOWN"; return 0; }
     grep -qi 'Forbidden' "$f" && { echo "PERM"; return 0; }
     grep -qi 'Unauthorized\|access denied' "$f" && { echo "PERM"; return 0; }
     grep -qi 'Unable to resolve the service' "$f" && { echo "ADDR"; return 0; }
     grep -qi 'errorInvalidDeviceID\|errorServiceNotSupported' "$f" && { echo "BIZ"; return 0; }
-    echo "OK"
+    if grep -q '"status" : "ok"' "$f" || grep -qE '^status:20[01]' "$f"; then
+        echo "OK"
+    elif grep -q '404\|HTTP_NOT_FOUND\|Not Found' "$f"; then
+        echo "NOTFOUND"
+    else
+        echo "UNKNOWN"
+    fi
+}
+
+# 精确结束“本次启动的”订阅：只杀自己这棵进程树，绝不按命令行模式匹配。
+# 常驻的自动连接脚本每 2 秒也会开同类 devices 订阅，
+# 用 pkill -f 会把它（以及任何其他工具）正在进行的订阅一起打断。
+kids_of() {
+    for d in /proc/[0-9]*; do
+        pp=$(awk '/^PPid:/{print $2}' "$d/status" 2>/dev/null)
+        [ "$pp" = "$1" ] && { p=${d#/proc/}; echo "$p"; }
+    done
+}
+
+stop_sub() {
+    p=$1
+    [ -n "$p" ] || return 0
+    # 先收集子孙再杀：父进程一死，子进程会被 reparent 到 init，就找不到了
+    desc=""
+    for k in $(kids_of "$p"); do
+        desc="$desc $k"
+        for g in $(kids_of "$k"); do
+            desc="$desc $g"
+        done
+    done
+    kill -9 "$p" 2>/dev/null
+    for k in $desc; do kill -9 "$k" 2>/dev/null; done
+    return 0
 }
 
 # ---------- 0. 环境 ----------
@@ -95,14 +135,26 @@ echo "--- spi-service 状态 ---"
 systemctl is-active spi-service sdcm carlife 2>/dev/null || true
 
 [ -x "$RSI_SEND" ] || { echo "FATAL: $RSI_SEND 不存在或不可执行"; exit 1; }
+[ -x "$RSI_SUB" ] || { echo "FATAL: $RSI_SUB 不存在或不可执行（第 1 步需要订阅快照）"; exit 1; }
 if [ -n "$AS_USER" ] && ! command -v runuser >/dev/null 2>&1; then
     echo "FATAL: --as 需要 runuser，但本机没有。可改用 su -s /bin/sh -c '...' <user>"
     exit 1
 fi
 
-# ---------- 1. GET devices ----------
-hdr "1. GET /$SVC/devices（寻址 + 读权限）"
-rsi get "/$SVC/devices" >"$TMP/devices.txt"
+# ---------- 1. 订阅快照 devices ----------
+# 一次性 GET 只返回空壳，所以这里用订阅：建立订阅时服务端会推送当前元素。
+hdr "1. 订阅快照 /$SVC/devices（寻址 + 读权限 + 设备）"
+( : >"$TMP/devices.txt"
+  if [ -n "$AS_USER" ]; then
+      runuser -u "$AS_USER" -- "$RSI_SUB" --interval 500 --autoSubscribe --pretty "/$SVC/devices" >"$TMP/devices.txt" 2>&1 &
+  else
+      "$RSI_SUB" --interval 500 --autoSubscribe --pretty "/$SVC/devices" >"$TMP/devices.txt" 2>&1 &
+  fi
+  sp=$!
+  sleep "$SNAP_SECS"
+  stop_sub "$sp"
+  sleep 0.2
+) 2>/dev/null
 r1=$(classify "$TMP/devices.txt")
 head -40 "$TMP/devices.txt"
 echo "-> 判读：$r1"
@@ -123,15 +175,18 @@ fi
 
 hdr "3. POST /$SVC/connections（真正的判定）"
 if [ -z "$DEVICE_URI" ]; then
+    # 设备元素里 services 在前、uri 在后，而每个 service 自己也有一行 uri；
+    # 所以看到服务名后，要等下一个含 devices 的 uri，并去掉 / \ " , 与空白。
     DEVICE_URI=$(awk '
-        /"uri"[[:space:]]*:/ {
-            line=$0
-            if (match(line, /"uri"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
-                u=substr(line,RSTART,RLENGTH); sub(/^[^:]*:[[:space:]]*"/,"",u); sub(/"$/,"",u); last=u
-            }
+        /'"$PROBE_SERVICE"'/ { flag = 1 }
+        flag && /"uri"[[:space:]]*:/ && /devices/ {
+            line = $0
+            sub(/.*devices/, "", line)
+            gsub(/[\\\/",]/, "", line)
+            gsub(/[[:space:]]/, "", line)
+            if (line != "") { print "/phoneconnectionmanager/devices/" line; exit }
         }
-        /'"$PROBE_SERVICE"'/ { if (last!="") print last }
-    ' "$TMP/devices.txt" | awk '!seen[$0]++' | head -1)
+    ' "$TMP/devices.txt" | head -1)
 fi
 if [ -z "$DEVICE_URI" ]; then
     echo "没从 devices 里找到带 $PROBE_SERVICE 的设备，无法测试 POST。"
@@ -148,13 +203,13 @@ echo "-> 判读：$r3"
 # ---------- 结论 ----------
 hdr "结论"
 echo "读(devices)      : $r1"
-echo "权限(\$accessrights): $r2"
+echo "权限(\$accessrights): $r2$([ "$r2" = "NOTFOUND" ] && echo '   （该服务未暴露此资源，不代表没有写权限）')"
 echo "写(connections)  : $r3"
 case "$r3" in
     OK)
         echo
-        echo "PASS —— 方案 A 可行。直接装 carlife-autoconnect.sh + .service。"
-        echo "       记得先 GET /connections 确认没有既有会话。" ;;
+        echo "PASS —— 方案 A 可行。装 carlife-autoconnect.sh 即可。"
+        echo "       脚本会自己确认没有既有会话，不需要手工 GET /connections。" ;;
     PERM)
         echo
         echo "DENIED —— 当前 uid（$(id -u 2>/dev/null)）无写权限。按阶梯继续："
@@ -167,7 +222,11 @@ case "$r3" in
     BIZ)
         echo
         echo "BIZ —— 权限没问题，是设备/技术不匹配（看 errorInvalidDeviceID / errorServiceNotSupported）。" ;;
+    NOTFOUND)
+        echo
+        echo "NOTFOUND —— spi-service 不认识该请求路径。先确认它版本/资源名与固件一致。" ;;
     *)
         echo
-        echo "响应既非成功也非已知错误，原文见上。先确认 spi-service 在跑。" ;;
+        echo "UNKNOWN —— 响应既不是明确成功，也不在已知错误里，**不能据此判定可用**。"
+        echo "  先确认 spi-service 在跑（第 0 步）、第 1 步能拿到设备，再看上面的原始输出。" ;;
 esac
