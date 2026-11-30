@@ -49,8 +49,8 @@
   },
   "autostart": {
     "reason": "/ 为 ext4 ro（/dev/dm-0），/etc 只读，无法放置 systemd 单元文件",
-    "mechanism": "wlan_startup.sh（/lge/app_rw，可写）→ autoconnect-boot.sh → su root → systemd-run 瞬时单元 carlife-autoconnect.service",
-    "modified_firmware_file": "/lge/app_rw/wlan/wlan_startup.sh（新增一行，含备份）"
+    "mechanism": "wlan_startup.sh（上游原样，只调 hook.sh）→ /data/lge/wlan/hook.sh（su root 内，4 行，位于红绿灯块之前）→ /data/lge/wlan/carlife-boot.sh → systemd-run 瞬时单元 carlife-autoconnect.service",
+    "modified_firmware_file": "/data/lge/wlan/hook.sh（新增 4 行，含备份；不修改原厂 wlan_startup.sh）"
   },
   "verification": {
     "root_post_authorized": true,

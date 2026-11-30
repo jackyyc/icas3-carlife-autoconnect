@@ -207,7 +207,13 @@ stop_capture() {
     CAPTURE_OWNER=0
     return 0
 }
-trap 'stop_capture' EXIT INT TERM
+trap 'stop_capture' EXIT
+# 收到 TERM/INT：先清理，再让进程“死于该信号”。
+# 只清理不退出会让主循环继续跑（stop 等到超时后 SIGKILL）；
+# 而 exit 143 是普通退出码，systemd 会把这次停止记成 failed。
+# 自杀于信号才能让 systemd 认作干净停止（inactive）。
+trap 'stop_capture; trap - TERM; kill -TERM $$' TERM
+trap 'stop_capture; trap - INT; kill -INT $$' INT
 
 # ---------- 动作 ----------
 post_connect() {

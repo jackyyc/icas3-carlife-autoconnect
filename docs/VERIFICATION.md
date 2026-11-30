@@ -38,7 +38,7 @@ POST connections {"type":"connect","serviceType":"baiduCarlife"}
 ### 2.3 2026-11-25 14:14 真机重启 + 14:27 自动连接
 
 ```text
-14:14:49  carlife-autoconnect.service active（wlan_startup.sh → autoconnect-boot.sh → systemd-run）
+14:14:49  carlife-autoconnect.service active（wlan_startup.sh → autoconnect-boot.sh → systemd-run；旧做法，11-30 已迁到 hook.sh）
 14:15:36 / 14:16:38 / 14:18:39  三次尝试全部失败（"始终未进入 connecting"）
          原因：脚本沿用了重启前的设备 uri，UUID 已变
 14:27:34  设备 uri 已更新 → …/devices/<新设备 UUID>-…
@@ -65,3 +65,35 @@ POST connections {"type":"connect","serviceType":"baiduCarlife"}
 - 多台设备同时支持 `baiduCarlifeWireless` 时的优先级未定义（当前环境只有一台）。
 - 有线 CarLife、CarPlay、AndroidAuto、MirrorLink 未做回归（本项目不触碰这些路径）。
 - 长时间连续运行（数天）与多次 OTA 后的表现未验证。
+
+## 5. 2026-11-26 实机复查：三次评审修复的验证
+
+车机脚本已更新为修复版（`/data/lge/carlife-autoconnect.sh`，sha256 `c5d4c6c3…`，与仓库 `main` 一致），并重启单元加载；`--as` 探针与主脚本均通过 `sh -n`。
+
+| 检查 | 方法 | 结果 |
+|---|---|---|
+| `--dry-run` 不再影响常驻实例 | 记录 pidfile（`11999`）与 tcpdump 进程后跑 `--once --dry-run` | 单元仍 `active`、pidfile 未变、tcpdump 存活 ✔ |
+| 探针第 1 步能拿到设备 | 直接运行探针（不带 `--connect`） | 订阅快照返回 `Android phone`（含 `baiduCarlifeWireless`），判读 `OK` ✔ |
+| `$accessrights` 不再误判成功 | 同一轮探针 | 404 → 判读 `NOTFOUND`（修复前是 `OK`）✔ |
+| 进程树收口 | 造 `sh -c 'sleep 600 & sleep 600'`（wrapper + 2 子进程），调用 `stop_sub` | 3 → 0，wrapper 一并结束 ✔ |
+| 探针无副作用 | 运行后检查 | 无残留 `rsi-subscribe`、单元仍 `active`、抓包存活 ✔ |
+| `--as` 阶梯现状 | `--as sint_sec_spiservice` | 本机无 `runuser`，按设计 FATAL，退出码 1 ✔ |
+
+未覆盖：`--as` 的成功路径（本机没有 `runuser`，无法进入）、探针的 `--connect`（真实连接动作，本轮未触发）。
+
+## 6. 2026-11-30 自启迁移到 hook.sh 的验证
+
+背景与 diff 见 [自启迁移说明](AUTOSTART-MIGRATION.md)。`wlan_startup.sh` 已恢复上游原样（402 字节，仅 hook 一行），自启改挂 `/data/lge/wlan/hook.sh` 的 4 行（位于红绿灯块之前）。
+
+| 检查 | 结果 |
+|---|---|
+| `wlan_startup.sh` 状态 | 第 2 行 hook、第 3 行空；不再包含本项目调用 ✔ |
+| `hook.sh` 改动范围 | `diff` 仅新增 4 行，其余四个项目的块未变 ✔ |
+| 三个脚本语法 | `bash -n` / `sh -n` 全部通过 ✔ |
+| 手动 `sh hook.sh` | 单元 active、1 脚本 + 1 tcpdump ✔ |
+| 幂等 | 连跑两次，MainPID 不变、单实例 ✔ |
+| `systemctl stop` | **0 秒**、`inactive`、`Result=success`、无残留 ✔（迁移前是 90 秒超时 + `failed`） |
+| 故障隔离：业务脚本缺失 | hook 退出码 0，`sshd-persistent` 仍 active，22/4445 端口正常 ✔ |
+| **真机重启** | uptime 1 分钟后单元 `active`，`ActiveEnterTimestamp` 即开机时刻，tcpdump 在跑，sshd 正常 ✔ |
+
+迁移过程中修掉的两个脚本缺陷（详见迁移文档 §3）：收到 TERM 只清理不退出（导致 stop 挂 90 秒、单元 failed）；`systemd-run` 不能复用同名瞬时单元（导致曾 stop 过就起不来）。

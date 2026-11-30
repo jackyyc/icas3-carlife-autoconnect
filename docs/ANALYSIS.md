@@ -296,7 +296,7 @@ temporaryNotAvailable : false      ← 即"待连接"，可以立刻手动点连
 
 ```
 14:14   车机重启（uptime 2min 时确认）
-14:14:49 carlife-autoconnect.service active（由 wlan_startup.sh → autoconnect-boot.sh → systemd-run 拉起）
+14:14:49 carlife-autoconnect.service active（由 wlan_startup.sh → autoconnect-boot.sh → systemd-run 拉起；此为当时旧做法，2026-11-30 已迁到 hook.sh，见 AUTOSTART-MIGRATION.md）
          进程 root 3836 + tcpdump 4632 均在，无 PROMISC
 14:27:31 手机首个 7999 广播
 14:27:37 state=connected      ← 全自动，无人干预

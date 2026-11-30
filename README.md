@@ -10,7 +10,7 @@
 
 **2026-11-25 / 11-26：用户实车确认——开机自启后，上车连上热点与蓝牙、手机自动发起 CarLife，车机无需任何操作即自动进入 CarLife 界面。** 实测端到端约 6 秒。
 
-> 本项目不修改 `sdcm`、`carlife` 或任何厂商二进制，不向只读分区写入内容。唯一的固件侧改动是 `/lge/app_rw/wlan/wlan_startup.sh` 增加一行调用（含备份与回退步骤）。
+> 本项目不修改 `sdcm`、`carlife` 或任何厂商二进制，不向只读分区写入内容。开机接线只挂在既有入口 `/data/lge/wlan/hook.sh` 上（4 行），**不修改原厂 `wlan_startup.sh`**。迁移背景见 [自启迁移说明](docs/AUTOSTART-MIGRATION.md)。
 
 ### 原厂限制是什么
 
@@ -51,8 +51,8 @@ DCM 建立 CarLife 会话 → connectionState: connected → 屏幕进入 CarLif
 见 [部署、验证与回退](docs/DEPLOYMENT.md)。要点：
 
 1. 主脚本放 `/data/lge/carlife-autoconnect.sh`；
-2. 自启入口放 `/lge/app_rw/wlan/autoconnect-boot.sh`（`su` 提权 + `systemd-run` 建瞬时单元，带 `Restart=always`）；
-3. 在 `/lge/app_rw/wlan/wlan_startup.sh` 第 2 行后插入一行调用（**先备份**）；
+2. 自启入口放 `/data/lge/wlan/carlife-boot.sh`（幂等拉起 `systemd-run` 瞬时单元，带 `Restart=always`）；
+3. 在既有入口 `/data/lge/wlan/hook.sh` 里插入 4 行调用，位置在**红绿灯块之前**（**先备份**；`wlan_startup.sh` 保持上游原样，不动）；
 4. 先 `--once --dry-run -v` 确认能选中设备，再重启验证。
 
 本机 `/` 与 `/etc` 是只读的，所以不用 `/etc/systemd/system/*.service`，改用瞬时单元。
@@ -67,7 +67,7 @@ DCM 建立 CarLife 会话 → connectionState: connected → 屏幕进入 CarLif
 | 真机重启后自启 | 通过（2026-11-25 14:14 重启，14:27 自动连接） |
 | 手动断开后车机自动重连 | 不会——这是原厂策略，不是本项目缺陷 |
 | 多台设备都支持 CarLife | 优先级未定义，未验证 |
-| 长时间运行、OTA 后表现 | 未验证；OTA 会覆盖 `wlan_startup.sh`，需重插该行 |
+| 长时间运行、OTA 后表现 | 未验证；OTA 会覆盖 `wlan_startup.sh`（hook 接线需重插），`hook.sh` 与脚本在 `/data` 一般不受影响 |
 
 失败记录与根因见 [验证记录](docs/VERIFICATION.md)。
 
@@ -76,7 +76,8 @@ DCM 建立 CarLife 会话 → connectionState: connected → 屏幕进入 CarLif
 | 路径 | 用途 |
 |---|---|
 | `src/carlife-autoconnect.sh` | 主脚本：侦测发起、发请求、观察状态、冷却与退避 |
-| `src/carlife-autoconnect-boot.sh` | 开机自启入口（非 root → root，瞬时 systemd 单元） |
+| `src/carlife-boot.sh` | 开机自启入口（幂等拉起瞬时 systemd 单元；由 `hook.sh` 以 root 调用） |
+| `docs/AUTOSTART-MIGRATION.md` | 自启从 `wlan_startup.sh` 迁到 `hook.sh` 的背景、diff 与验证 |
 | `src/carlife-permission-probe.sh` | 取证探针：读权限、`$accessrights`、试写 |
 | `src/carlife-stability-test.sh` | 有界稳定性测试（多轮 disconnect/connect，不常驻） |
 | `docs/ANALYSIS.md` | 固件侧深度分析：两处闸门的指令级证据、接口、备选方案与否决理由 |
@@ -102,6 +103,6 @@ The two gates live in `sdcm` (`0x3ee3cc`, `0x36b900`), both keyed on the CarLife
 
 Trigger design: the phone broadcasts `UDP 7999` while it is initiating and stops once connected, so the headunit watches that broadcast, then issues a single `POST /phoneconnectionmanager/connections` with `serviceType=baiduCarlife` to the local `spi-service` (`::49531`). Device UUIDs change across reboots (contrary to the VIWI spec), so the device URI is re-read from a fresh subscription snapshot every time.
 
-Only `/lge/app_rw/wlan/wlan_startup.sh` is modified on the firmware side (one added line, backed up), because `/` and `/etc` are read-only on this image; a transient `systemd-run` unit provides `Restart=always`. See [deployment and rollback](docs/DEPLOYMENT.md), [verification log](docs/VERIFICATION.md) and [firmware analysis](docs/ANALYSIS.md).
+Autostart is attached to the machine's existing entry point `/data/lge/wlan/hook.sh` (4 lines, inserted before the traffic-light block), **without touching the vendor `wlan_startup.sh`**, because `/` and `/etc` are read-only on this image; a transient `systemd-run` unit provides `Restart=always`. See [autostart migration](docs/AUTOSTART-MIGRATION.md), [deployment and rollback](docs/DEPLOYMENT.md), [verification log](docs/VERIFICATION.md) and [firmware analysis](docs/ANALYSIS.md).
 
 Not covered: priority when several devices support CarLife, behaviour over very long uptime, and re-applying the startup line after an OTA. No vendor binaries are distributed. MIT covers authored code only.
