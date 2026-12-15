@@ -106,3 +106,9 @@ Trigger design: the phone broadcasts `UDP 7999` while it is initiating and stops
 Autostart is attached to the machine's existing entry point `/data/lge/wlan/hook.sh` (4 lines, inserted before the traffic-light block), **without touching the vendor `wlan_startup.sh`**, because `/` and `/etc` are read-only on this image; a transient `systemd-run` unit provides `Restart=always`. See [autostart migration](docs/AUTOSTART-MIGRATION.md), [deployment and rollback](docs/DEPLOYMENT.md), [verification log](docs/VERIFICATION.md) and [firmware analysis](docs/ANALYSIS.md).
 
 Not covered: priority when several devices support CarLife, behaviour over very long uptime, and re-applying the startup line after an OTA. No vendor binaries are distributed. MIT covers authored code only.
+
+## 赞赏支持
+
+如果这个项目对你有帮助，欢迎用微信扫码赞赏。谢谢支持！
+
+<img src="docs/assets/wechat-reward.png" width="420" alt="微信赞赏码">
